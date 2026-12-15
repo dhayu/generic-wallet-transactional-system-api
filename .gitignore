@@ -1,2 +1,9 @@
 .DS_Store
-Thumbs.db
+/.bundle
+/log/*
+/tmp/*
+!/log/.keep
+!/tmp/.keep
+/config/*.key
+/config/credentials.yml.enc
+/.env*

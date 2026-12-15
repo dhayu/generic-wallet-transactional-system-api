@@ -1,0 +1,56 @@
+#!/usr/bin/env ruby
+# End-to-end check against a running, seeded server:
+#   bin/smoke [http://localhost:3000]
+require "json"
+require "net/http"
+require "securerandom"
+
+BASE = URI(ARGV[0] || "http://localhost:3000")
+
+def call(method, path, body: nil, token: nil, headers: {})
+  request = Net::HTTPGenericRequest.new(method, !body.nil?, true, path)
+  request["Content-Type"] = "application/json"
+  request["Authorization"] = "Bearer #{token}" if token
+  headers.each { |key, value| request[key] = value }
+  response = Net::HTTP.start(BASE.host, BASE.port) { |http| http.request(request, body && JSON.generate(body)) }
+  [ response.code.to_i, response.body.to_s.empty? ? {} : JSON.parse(response.body) ]
+end
+
+def check(label, expected, result)
+  status, body = result
+  abort "FAIL #{label}: expected #{expected}, got #{status} #{body}" unless status == expected
+
+  puts "ok   #{status} #{label}"
+  body
+end
+
+password = ENV.fetch("SEED_PASSWORD", "password123")
+login = ->(email) { check("login #{email}", 201, call("POST", "/api/v1/login", body: { email: email, password: password }))["token"] }
+
+check("wrong password", 401, call("POST", "/api/v1/login", body: { email: "alice@example.com", password: "nope" }))
+alice = login.call("alice@example.com")
+bob = login.call("bob@example.com")
+bob_wallet = check("bob wallet", 200, call("GET", "/api/v1/wallet", token: bob))["wallet"]
+
+key = { "Idempotency-Key" => SecureRandom.uuid }
+check("deposit", 201, call("POST", "/api/v1/deposits", body: { amount: "100.50" }, token: alice, headers: key))
+check("deposit retry is not duplicated", 200, call("POST", "/api/v1/deposits", body: { amount: "100.50" }, token: alice, headers: key))
+check("withdrawal", 201, call("POST", "/api/v1/withdrawals", body: { amount: "20" }, token: alice))
+check("transfer", 201, call("POST", "/api/v1/transfers", body: { amount: "30", target_wallet_id: bob_wallet["id"] }, token: alice))
+check("overdraw is rejected", 422, call("POST", "/api/v1/withdrawals", body: { amount: "999999999" }, token: alice))
+check("foreign source wallet is rejected", 403, call("POST", "/api/v1/transfers",
+  body: { amount: "1", source_wallet_id: bob_wallet["id"], target_wallet_id: bob_wallet["id"] }, token: alice))
+check("history", 200, call("GET", "/api/v1/wallet/transactions?per_page=3", token: alice))
+check("stocks", 200, call("GET", "/api/v1/stocks", token: alice))
+
+status, = call("GET", "/api/v1/stocks/prices/all", token: alice)
+if status == 200
+  check("latest price", 200, call("GET", "/api/v1/stocks/TCS/price", token: alice))
+  check("price history", 200, call("GET", "/api/v1/stocks/TCS/prices?period=1w", token: alice))
+else
+  puts "skip #{status} stock prices (run the server with LATEST_STOCK_PRICE_MODE=fixture)"
+end
+
+check("logout", 204, call("DELETE", "/api/v1/logout", token: alice))
+check("revoked token", 401, call("GET", "/api/v1/wallet", token: alice))
+puts "All checks passed."

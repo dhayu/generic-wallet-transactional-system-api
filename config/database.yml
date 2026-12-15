@@ -1,0 +1,17 @@
+# Local PostgreSQL over the default socket. DATABASE_URL overrides these.
+default: &default
+  adapter: postgresql
+  encoding: unicode
+  pool: <%= ENV.fetch("RAILS_MAX_THREADS") { 10 } %>
+
+development:
+  <<: *default
+  database: wallet_api_development
+
+test:
+  <<: *default
+  database: wallet_api_test
+
+production:
+  <<: *default
+  url: <%= ENV["DATABASE_URL"] %>
